@@ -1,1 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#e2f3f7"/><text x="9" y="45" font-family="Arial,sans-serif" font-size="43" font-weight="900" fill="#397f62">m.</text></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">
+<defs><linearGradient id="sea" x1=".25" x2=".75" y2=".9"><stop stop-color="#74eee0"/><stop offset="1" stop-color="#2072ad"/></linearGradient>
+<clipPath id="land"><circle cx="40" cy="46" r="29"/></clipPath></defs>
+<circle cx="40" cy="46" r="32" fill="#fff9e7"/><circle cx="40" cy="46" r="29" fill="url(#sea)"/>
+<g clip-path="url(#land)"><path d="M5 40Q42 7 76 40Q53 39 57 48Q56 52 38 48T13 56" fill="#ffdf93"/><path d="M4 38Q42 2 76 37Q48 35 51 42Q54 46 37 44T13 52" fill="#84ba44"/><path d="M26 58q6 3 12 0m6 7q5 3 12-2" fill="none" stroke="#aff6ed" stroke-linecap="round" stroke-width="3"/></g>
+<path d="M42 9V2h6v12" fill="#864c35"/><path d="M29 17l11-9 11 10v15H29" fill="#ffefb5"/><path d="M25 19L40 6l15 13" fill="none" stroke="#dd5729" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/><rect x="37" y="22" width="7" height="11" rx="1" fill="#744324"/>
+<path d="M20 14L7 39h26zm40-1L49 37h23" fill="#196749"/><path d="M20 9L9 29h22zm40 1L50 27h20" fill="#2c9357"/></svg>

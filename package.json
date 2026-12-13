@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "vinext dev",
     "build": "vinext build",
+    "portable": "node scripts/portable.mjs",
     "start": "node scripts/serve.mjs",
     "lint": "oxlint app lib/game tests",
     "format": "oxfmt",
@@ -17,6 +18,8 @@
   },
   "dependencies": {
     "@base-ui/react": "1.7.0",
+    "@fontsource-variable/fraunces": "^5.3.2",
+    "@fontsource-variable/nunito": "^5.3.1",
     "@shadcn/react": "0.3.0",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
@@ -49,6 +52,7 @@
     "@types/three": "^0.185.4",
     "@vitejs/plugin-react": "6.0.2",
     "@vitejs/plugin-rsc": "0.5.34",
+    "esbuild": "^0.28.1",
     "oxfmt": "0.61.0",
     "oxlint": "1.76.0",
     "oxlint-tsgolint": "7.0.2001",
