@@ -1,10 +1,11 @@
+import { makeLandscape } from './landscape';
+import { branches, plantMeadows } from './planting';
 import { animalHabitat } from './habitat';
 import { Navigator, type Obstacle } from './navigation';
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
-  RADIUS,
   REGIONS,
   normal,
   terrain,
@@ -66,6 +67,9 @@ export type Game = {
   goTo: (region: Region) => void;
   zoomBy: (amount: number) => void;
   home: () => void;
+  setDusk: (enabled: boolean) => void;
+  findShape: () => void;
+  resetShapes: () => void;
   jump: () => void;
   setDirection: (key: string, pressed: boolean) => void;
   setPaused: (paused: boolean) => void;
@@ -93,7 +97,12 @@ export type Game = {
       inside: Point;
       screen: { x: number; y: number; visible: boolean };
     }[];
-    collectibles: { kind: string; position: Point; found: boolean }[];
+    collectibles: {
+      kind: string;
+      position: Point;
+      found: boolean;
+      screen: { x: number; y: number; visible: boolean };
+    }[];
     animalHomes: {
       animalId: string;
       name: string;
@@ -140,20 +149,40 @@ export function createGame(
   renderer.setClearColor(0x000000, 0);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.18;
+  renderer.toneMappingExposure = 1.04;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   host.appendChild(renderer.domElement);
   renderer.domElement.setAttribute(
     'aria-label',
     '3D Mini World. Tap the planet to walk, drag to look around, or use the arrow keys.',
   );
   const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 150);
-  scene.add(new THREE.HemisphereLight(0xf0fbff, 0x5891a0, 2.4));
-  const sun = new THREE.DirectionalLight(0xfff0c9, 3.4);
-  sun.position.set(-12, 18, 15);
-  scene.add(sun);
-  const fill = new THREE.DirectionalLight(0xc5e8ff, 1.2);
-  fill.position.set(10, 0, -8);
-  scene.add(fill);
+  const sky = new THREE.HemisphereLight(0xe4f3ff, 0x91a8b5, 1.64);
+  const sun = new THREE.DirectionalLight(0xffedcd, 3.65);
+  sun.position.set(-13, 14, 12);
+  sun.castShadow = true;
+  sun.shadow.mapSize.setScalar(host.clientWidth < 720 ? 1024 : 2048);
+  Object.assign(sun.shadow.camera, {
+    left: -8,
+    right: 8,
+    bottom: -8,
+    top: 8,
+    near: 10,
+    far: 36,
+  });
+  sun.shadow.camera.updateProjectionMatrix();
+  sun.shadow.normalBias = 0.018;
+  sun.shadow.bias = -0.00016;
+  sun.shadow.radius = 2.5;
+  const fill = new THREE.DirectionalLight(0xb2e8ff, 1.54);
+  fill.position.set(8, 2, -9);
+  scene.add(sun, sky, fill);
+  let dusk = false,
+    twilight = 0;
+  const detail = seededRandom(9246);
+  const pineGeo = branches();
+  const clumpGeo = new THREE.IcosahedronGeometry(1, 1);
   const mats = new Map<string, THREE.MeshStandardMaterial>();
   function material(color: string) {
     if (!mats.has(color))
@@ -167,10 +196,10 @@ export function createGame(
       );
     return mats.get(color)!;
   }
-  const sphereGeo = new THREE.SphereGeometry(1, 20, 14),
+  const sphereGeo = new THREE.SphereGeometry(1, 14, 10),
     coneGeo = new THREE.ConeGeometry(1, 1, 10),
     cylinderGeo = new THREE.CylinderGeometry(1, 1, 1, 12),
-    boxGeo = new RoundedBoxGeometry(1, 1, 1, 2, 0.07);
+    boxGeo = new RoundedBoxGeometry(1, 1, 1, 1, 0.07);
   function mesh(
     parent: THREE.Object3D,
     geometry: THREE.BufferGeometry,
@@ -216,67 +245,11 @@ export function createGame(
     world.add(g);
     return g;
   }
-  // One continuous, colored sphere: terrain, swimming and taps share this exact surface.
-  const ground = new THREE.SphereGeometry(RADIUS, 160, 104).toNonIndexed(),
-    pos = ground.attributes.position;
-  const colors = new Float32Array(pos.count * 3),
-    col = new THREE.Color();
-  for (let i = 0; i < pos.count; i += 3) {
-    const mid = new THREE.Vector3();
-    for (let k = 0; k < 3; k++)
-      mid.add(new THREE.Vector3().fromBufferAttribute(pos, i + k));
-    mid.normalize();
-    // Keep the seeded layout stable while replacing per-triangle noise with continuous color.
-    rand();
-    for (let k = 0; k < 3; k++) {
-      const n = new THREE.Vector3().fromBufferAttribute(pos, i + k).normalize();
-      const land = terrain(n);
-      const height = land.radius;
-      pos.setXYZ(i + k, n.x * height, n.y * height, n.z * height);
-      if (land.region === 'ocean') {
-        col
-          .set('#269ebd')
-          .lerp(
-            new THREE.Color('#79d5d5'),
-            THREE.MathUtils.smoothstep(land.edge, -0.23, 0),
-          );
-      } else {
-        const inland =
-          land.region === 'forest'
-            ? '#7fb65e'
-            : land.region === 'desert'
-              ? '#e7bd72'
-              : '#e5f0f4';
-        col
-          .set('#f3dfa6')
-          .lerp(
-            new THREE.Color(inland),
-            THREE.MathUtils.smoothstep(land.edge, 0, 0.13),
-          );
-      }
-      col.multiplyScalar(
-        0.98 + 0.025 * Math.sin(n.x * 13 + n.y * 7) * Math.cos(n.z * 11),
-      );
-      colors.set([col.r, col.g, col.b], (i + k) * 3);
-    }
-  }
-  ground.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  // Shared radial normals remove visible triangle seams from the little planet.
-  const normals = new Float32Array(pos.count * 3);
-  for (let i = 0; i < pos.count; i++) {
-    const n = new THREE.Vector3().fromBufferAttribute(pos, i).normalize();
-    normals.set([n.x, n.y, n.z], i * 3);
-  }
-  ground.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  const earth = new THREE.Mesh(
-    ground,
-    new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.9,
-      flatShading: false,
-    }),
-  );
+  const landscape = makeLandscape();
+  const { earth } = landscape;
   world.add(earth);
+  // The original layout consumed one random value per face of a 160 x 104 sphere.
+  for (let i = 0; i < 160 * 103 * 2; i++) rand();
   // Soft horizon glow, rendered behind the solid world.
   const glow = new THREE.Mesh(
     new THREE.SphereGeometry(6.13, 64, 48),
@@ -347,6 +320,13 @@ export function createGame(
       roof: '#75978e',
     },
   ];
+  const { meadow, wind } = plantMeadows(
+    homeSpecs.map((h) => ({
+      center: new THREE.Vector3().copy(normal(h.lat, h.lon)),
+      radius: (0.72 * h.scale + 0.16) / 6,
+    })),
+  );
+  world.add(meadow);
   const staticRoot = new THREE.Group();
   world.add(staticRoot);
   function keepStatic(g: THREE.Group) {
@@ -363,29 +343,62 @@ export function createGame(
     const g = at(n);
     g.scale.setScalar(scale);
     g.rotateY(rand() * 6.28);
-    stick(g, '#9b7450', [0, 0.38, 0], [0.095, 0.77, 0.095]);
+    stick(g, '#815132', [0, 0.34, 0], [0.086, 0.76, 0.086]);
     if (pine) {
-      for (let j = 0; j < 3; j++)
-        mesh(
+      for (let j = 0; j < 5; j++) {
+        const size = (0.48 - j * 0.071) * (0.9 + detail() * 0.18);
+        const layer = mesh(
           g,
-          coneGeo,
-          ['#397c58', '#448b5c', '#599968'][j],
-          [0, 0.74 + j * 0.28, 0],
-          [0.46 - j * 0.08, 0.76, 0.46 - j * 0.08],
+          pineGeo,
+          ['#104b3a', '#166043', '#177348', '#328750', '#549f57'][j],
+          [0, 0.61 + j * 0.22, 0],
+          [size, 0.68 - j * 0.041, size],
         );
-      if (snowy)
-        for (let j = 0; j < 3; j++)
+        layer.rotation.y = j * 1.42;
+        if (snowy)
           mesh(
             g,
-            coneGeo,
-            '#f3f7ed',
-            [0, 0.95 + j * 0.28, 0],
-            [0.27 - j * 0.055, 0.38, 0.27 - j * 0.055],
-          );
+            pineGeo,
+            '#f5fcff',
+            [0, 0.71 + j * 0.22, 0],
+            [size * 0.92, 0.61 - j * 0.039, size * 0.92],
+          ).rotation.y = j * 1.42;
+      }
     } else {
-      ball(g, '#55995d', [0, 0.92, 0], [0.45, 0.51, 0.42]);
-      ball(g, '#70ae65', [-0.21, 0.89, 0.06], [0.29, 0.35, 0.32]);
-      ball(g, '#81b971', [0.16, 1.08, 0.03], [0.31, 0.35, 0.31]);
+      const palette =
+        detail() < 0.25
+          ? ['#9c512d', '#e07b2b', '#efa72e', '#f3c352']
+          : ['#24603a', '#49923c', '#73ad3b', '#a6c94b'];
+      for (const side of [-1, 1])
+        stick(
+          g,
+          '#784b32',
+          [side * 0.14, 0.59, 0],
+          [0.045, 0.52, 0.045],
+        ).rotation.z = -side * 0.69;
+      for (let i = 0; i < 15; i++) {
+        const a = i * 2.4,
+          b = i / 15,
+          radius = 0.37 - 0.22 * b,
+          s = 0.22 + detail() * 0.12;
+        mesh(
+          g,
+          clumpGeo,
+          palette[Math.floor(b * 4)],
+          [radius * Math.cos(a), 0.73 + b * 0.55, radius * Math.sin(a)],
+          [s, s * 1.18, s],
+        ).rotation.y = a;
+      }
+    }
+    for (let i = 0; i < 5; i++) {
+      const angle = i * 2.4;
+      mesh(
+        g,
+        clumpGeo,
+        snowy ? '#d4e7f3' : i % 2 ? '#4a902e' : '#6f9e36',
+        [0.21 * Math.cos(angle), 0.06, 0.21 * Math.sin(angle)],
+        [0.155, 0.11 + detail() * 0.12, 0.16],
+      );
     }
     keepStatic(g);
   }
@@ -393,6 +406,21 @@ export function createGame(
     const g = at(n);
     g.scale.setScalar(scale);
     g.rotateY(rand() * 6.28);
+    if (
+      angularDistance(n, normal(REGIONS.desert.lat, REGIONS.desert.lon)) < 0.1
+    ) {
+      world.remove(g);
+      return;
+    }
+    for (let i = 0; i < 9; i++) {
+      const a = (i * 2 * Math.PI) / 9;
+      stick(
+        g,
+        i % 2 ? '#44864e' : '#629558',
+        [Math.cos(a) * 0.12, 0.39, Math.sin(a) * 0.12],
+        [0.027, 0.72, 0.027],
+      );
+    }
     stick(g, '#76a96e', [0, 0.4, 0], [0.13, 0.75, 0.13]);
     ball(g, '#76a96e', [0, 0.78, 0], [0.13, 0.14, 0.13]);
     stick(g, '#79ad70', [-0.2, 0.35, 0], [0.08, 0.39, 0.08]).rotation.z =
@@ -407,14 +435,25 @@ export function createGame(
   }
   function rock(n: Point, s: number, snow: boolean) {
     const g = at(n);
-    ball(
-      g,
-      snow ? '#b1c4cc' : '#d4ad76',
-      [0, s * 0.22, 0],
-      [s * 0.44, s * 0.32, s * 0.37],
-    );
-    if (snow)
-      ball(g, '#fcfcf4', [0, s * 0.38, 0], [s * 0.35, s * 0.17, s * 0.3]);
+    for (let i = 0; i < 4; i++) {
+      const size = s * (i === 0 ? 1 : 0.28 + detail() * 0.32);
+      const x = i === 0 ? 0 : Math.sin(i * 2.5) * 0.41 * s;
+      const z = i === 0 ? 0 : Math.cos(i * 2.5) * 0.39 * s;
+      mesh(
+        g,
+        clumpGeo,
+        snow ? '#9cb5c6' : i % 2 ? '#b6683b' : '#da8952',
+        [x, size * 0.125, z],
+        [size * 0.45, size * 0.34, size * 0.39],
+      ).rotation.y = detail() * 6;
+      if (snow)
+        ball(
+          g,
+          '#fcfcf4',
+          [x, size * 0.34, z],
+          [size * 0.36, size * 0.16, size * 0.31],
+        );
+    }
     keepStatic(g);
   }
   const animalGroups: {
@@ -663,8 +702,42 @@ export function createGame(
         tree(n, s, true, true);
       } else if (i % 4 === 0) {
         const g = at(n);
-        mesh(g, coneGeo, '#a6bac2', [0, 0.38, 0], [0.5, 0.85, 0.44]);
-        mesh(g, coneGeo, '#f9fcf4', [0, 0.66, 0], [0.21, 0.37, 0.185]);
+        g.rotation.y = detail() * 6;
+        for (const [x, height, z] of [
+          [0, 1.03, 0],
+          [-0.26, 0.59, 0.16],
+          [0.24, 0.48, 0.21],
+        ]) {
+          const ridge = mesh(
+            g,
+            coneGeo,
+            '#7a91a1',
+            [x, 0.42 * height, z],
+            [0.54 * height, height, 0.5 * height],
+          );
+          ridge.rotation.z = 0.12;
+          mesh(
+            g,
+            coneGeo,
+            '#f1fbff',
+            [x - 0.032 * height, 0.714 * height, z],
+            [0.268 * height, height * 0.46, 0.249 * height],
+          ).rotation.z = 0.12;
+          for (let j = 0; j < 6; j++) {
+            const a = (j * Math.PI) / 3;
+            mesh(
+              g,
+              clumpGeo,
+              '#e5f2ff',
+              [
+                x + Math.cos(a) * height * 0.19 - 0.02,
+                0.5 * height,
+                z + Math.sin(a) * height * 0.19,
+              ],
+              [0.11 * height, 0.145 * height, 0.1 * height],
+            );
+          }
+        }
         keepStatic(g);
       }
     }
@@ -685,6 +758,12 @@ export function createGame(
     [0.82, 0.25, 0.8],
   ])
     tree(normal(lat, lon), scale, true);
+  const glass = new THREE.MeshStandardMaterial({
+    color: '#c2e9ed',
+    emissive: '#ffad3c',
+    emissiveIntensity: 0.3,
+  });
+  const lamps: THREE.PointLight[] = [];
   const houses = homeSpecs.map((spec) => {
     const center = new THREE.Vector3().copy(normal(spec.lat, spec.lon));
     const root = at(center);
@@ -831,7 +910,35 @@ export function createGame(
     // A furnished cutaway becomes visible when a friend goes indoors.
     const room = new THREE.Group();
     root.add(room);
-    box(room, '#eed19d', [0, 0.103, 0], [0.72, 0.018, 0.7]);
+    const interior = new THREE.Group();
+    room.add(interior);
+    for (let plank = 0; plank < 9; plank++)
+      box(
+        interior,
+        plank % 2 ? '#be8150' : '#d29b66',
+        [0, 0.098, plank * 0.109 - 0.436],
+        [1.045, 0.019, 0.105],
+      );
+    box(interior, wallColor, [0, 0.49, -0.52], [1.06, 0.93, 0.065]);
+    for (const side of [-1, 1]) {
+      box(interior, wallColor, [side * 0.5, 0.26, -0.18], [0.056, 0.45, 0.68]);
+      box(interior, '#805438', [side * 0.5, 0.49, -0.18], [0.065, 0.035, 0.68]);
+      box(
+        interior,
+        '#805438',
+        [side * 0.49, 0.52, -0.485],
+        [0.075, 0.92, 0.084],
+      );
+    }
+    for (const y of [0.15, 0.93])
+      box(interior, '#81583e', [0, y, -0.49], [1.05, 0.075, 0.076]);
+    box(interior, '#fff6d9', [0, 0.671, -0.473], [0.56, 0.36, 0.03]);
+    box(interior, '#78b9da', [0, 0.671, -0.45], [0.5, 0.31, 0.02]);
+    box(interior, '#ffeed1', [0, 0.671, -0.436], [0.025, 0.32, 0.014]);
+    box(interior, '#ffeed1', [0, 0.671, -0.436], [0.52, 0.02, 0.014]);
+    for (const x of [-0.29, 0.29])
+      box(interior, spec.roof, [x, 0.655, -0.425], [0.12, 0.44, 0.052]);
+    combineVisual(interior);
     const bed = new THREE.Group();
     room.add(bed);
     const blanket =
@@ -879,6 +986,12 @@ export function createGame(
         room.children.indexOf(bottle)
       ] as THREE.Group;
       box(upper, '#c8b38c', [0, 0.045, 0], [1.05, 0.09, 0.98]);
+      // The outside of the ground floor supports the upstairs cutaway.
+      box(upper, wallColor, [0, -0.445, 0], [1, 0.9, 0.97]);
+      for (const x of [-0.47, 0.47])
+        box(upper, '#6e4835', [x, -0.445, 0.49], [0.075, 0.9, 0.078]);
+      box(upper, '#774929', [0, -0.045, 0.5], [1.06, 0.09, 0.07]);
+      box(upper, '#84573a', [0, -0.51, 0.5], [0.48, 0.73, 0.065]);
       root.add(upper);
       floors.push({
         room: upper,
@@ -911,6 +1024,112 @@ export function createGame(
         box(stairs, '#93704e', [x, 0.46, -0.48], [0.06, 0.92, 0.06]);
       combineVisual(stairs);
     }
+    // Individually lit panes stay separate from the timber and plaster.
+    const panes = new THREE.Group();
+    root.add(panes);
+    const lamp = new THREE.PointLight(0xff9c41, 0, 2.45 * spec.scale, 1.85);
+    lamp.position.set(0, 0.82, 1);
+    world.add(lamp);
+    lamp.position
+      .multiplyScalar(spec.scale)
+      .applyQuaternion(root.quaternion)
+      .add(root.position);
+    lamps.push(lamp);
+    if (spec.style !== 'sphinx') {
+      for (const side of [-1, 1]) {
+        const frame = (x: number, y: number, w: number) => {
+          const window = box(
+            panes,
+            '#fce2a0',
+            [x, y, 0.581],
+            [w, 0.208, 0.012],
+          );
+          window.material = glass;
+          box(walls, '#fff5dc', [x, y, 0.59], [w, 0.017, 0.012]);
+          box(walls, '#fff5dc', [x, y, 0.59], [0.015, 0.21, 0.012]);
+        };
+        frame(side * 0.37, 0.55, 0.134);
+        if (spec.size === 'tall') frame(side * 0.25, 1.37, 0.2);
+        if (spec.style === 'woodland') {
+          for (let f = 0; f < 6; f++)
+            ball(
+              walls,
+              f % 2 ? '#ff7347' : '#fff4c1',
+              [
+                side * 0.37 + (detail() - 0.5) * 0.21,
+                0.46 + detail() * 0.07,
+                0.68,
+              ],
+              [0.027, 0.028, 0.028],
+            );
+        }
+        for (let i = 0; i < 4; i++) {
+          const x = side * (0.57 + detail() * 0.04);
+          const z = 0.6 - i * 0.29;
+          mesh(
+            walls,
+            clumpGeo,
+            i % 2 ? '#417839' : '#679539',
+            [x, 0.09, z],
+            [0.16, 0.17 + detail() * 0.12, 0.17],
+          );
+        }
+      }
+    }
+    if (spec.style === 'woodland' || spec.style === 'snow') {
+      box(roof, '#834631', [0.28, height + 0.48, -0.22], [0.17, 0.48, 0.17]);
+      box(roof, '#633628', [0.28, height + 0.73, -0.22], [0.22, 0.07, 0.22]);
+      for (let course = 0; course < 5; course++)
+        box(
+          roof,
+          '#bb7555',
+          [0.28, height + 0.32 + course * 0.08, -0.22],
+          [0.176, 0.014, 0.176],
+        );
+      if (spec.style === 'woodland') {
+        for (let course = 0; course < 6; course++) {
+          const size = 1.28 - course * 0.19;
+          const tile = mesh(
+            roof,
+            new THREE.CylinderGeometry(
+              (size - 0.205) * 0.707,
+              size * 0.707,
+              0.104,
+              4,
+              1,
+              true,
+              Math.PI / 4,
+            ),
+            spec.roof,
+            [0, height + 0.014 + course * 0.083, 0],
+            [1, 1, 1],
+          );
+          if (course % 2)
+            tile.material = material(
+              spec.size === 'tall' ? '#46725a' : '#b85139',
+            );
+        }
+      }
+    }
+    for (let i = 0; i < 5; i++)
+      box(
+        door,
+        '#694637',
+        [0.081 + i * 0.082, 0.34, 0.026],
+        [0.009, 0.65, 0.006],
+      );
+    box(door, '#c98548', [0.245, 0.59, 0.03], [0.44, 0.052, 0.012]);
+    box(door, '#c98548', [0.245, 0.09, 0.03], [0.44, 0.052, 0.012]);
+    for (let j = 0; j < 3; j++)
+      box(
+        walls,
+        '#d9bc88',
+        [0, 0.042 - j * 0.03, 0.62 + j * 0.12],
+        [0.55 + j * 0.06, 0.067, 0.135],
+      );
+    combineVisual(door);
+    combineVisual(panes);
+    for (const pane of panes.children) (pane as THREE.Mesh).material = glass;
     combineVisual(walls);
     combineVisual(roof);
     root.updateMatrixWorld(true);
@@ -928,6 +1147,7 @@ export function createGame(
       center,
       roof,
       walls,
+      panes,
       door,
       bed,
       table,
@@ -949,8 +1169,11 @@ export function createGame(
       );
     return habitatNavigators.get(land)!;
   }
-  const boat = at(normal(-0.28, 0.13));
-  boat.rotateY(-0.5);
+  landscape.shadeRoots(obstacles);
+  const mooring = at(normal(-0.28, 0.13));
+  const boat = new THREE.Group();
+  mooring.add(boat);
+  boat.rotation.y = -0.5;
   ball(boat, '#d09557', [0, 0.035, 0], [0.16, 0.07, 0.35]);
   box(boat, '#f6ddb1', [0, 0.06, 0], [0.23, 0.035, 0.4]);
   stick(boat, '#8d7b57', [0, 0.31, 0], [0.025, 0.53, 0.025]);
@@ -968,40 +1191,15 @@ export function createGame(
   );
   sailMesh.position.set(0.025, 0.16, 0);
   boat.add(sailMesh);
-  keepStatic(boat);
-  // Water highlights are real geometry following the ocean surface.
-  for (let i = 0; i < 190; i++) {
-    const n = normal(Math.asin(rand() * 2 - 1), rand() * Math.PI * 2);
-    if (terrain(n).region !== 'ocean') continue;
-    const g = at(n, 6.012);
-    const wave = mesh(
-      g,
-      boxGeo,
-      '#a0deea',
-      [0, 0, 0],
-      [0.12 + rand() * 0.14, 0.008, 0.018],
-    );
-    wave.rotation.y = rand();
-    keepStatic(g);
-  }
-  // Merge static props by material, keeping the draw-call count small on tablets.
-  staticRoot.updateMatrixWorld(true);
-  const batches = new Map<THREE.Material, THREE.BufferGeometry[]>();
-  staticRoot.traverse((o) => {
-    if (o instanceof THREE.Mesh) {
-      const geo = o.geometry.clone();
-      geo.applyMatrix4(o.matrixWorld);
-      const m = o.material as THREE.Material;
-      if (!batches.has(m)) batches.set(m, []);
-      batches.get(m)!.push(geo);
-    }
-  });
-  for (const [m, geos] of batches) {
-    const merged = mergeGeometries(geos, false);
-    if (merged) world.add(new THREE.Mesh(merged, m));
-    geos.forEach((g) => g.dispose());
-  }
-  world.remove(staticRoot);
+  const jib = sailMesh.clone();
+  jib.scale.set(-0.62, 0.76, 1);
+  jib.position.x = -0.025;
+  jib.material = material('#ed6032');
+  jib.material.side = THREE.DoubleSide;
+  boat.add(jib);
+  box(boat, '#e7553a', [0.075, 0.59, 0], [0.15, 0.068, 0.016]);
+  // A single mesh for the fixed scenery keeps draw calls low as foliage grows.
+  combineVisual(staticRoot);
   // Puffy clouds around the planet, with space left around the explorer.
   const clouds = new THREE.Group();
   scene.add(clouds);
@@ -1015,13 +1213,13 @@ export function createGame(
   ].forEach((p, i) => {
     const g = new THREE.Group();
     g.position.set(p[0], p[1], p[2]);
-    g.scale.setScalar(i % 2 ? 0.75 : 1);
-    for (let k = 0; k < 5; k++)
+    g.scale.setScalar(i % 2 ? 0.88 : 1.18);
+    for (let k = 0; k < 8; k++)
       ball(
         g,
         '#ffffff',
-        [(k - 2) * 0.39, Math.sin(k * 2) * 0.12, 0],
-        [0.48, 0.29 + Math.sin(k + 1) * 0.09, 0.31],
+        [(k - 3.5) * 0.34, detail() * 0.18, detail() * 0.34],
+        [0.58, 0.14 + Math.sin(k * 0.46) * detail() * 0.54, 0.52],
       );
     clouds.add(g);
   });
@@ -1035,6 +1233,8 @@ export function createGame(
         const geo = o.geometry.index
           ? o.geometry.toNonIndexed()
           : o.geometry.clone();
+        // The merged batches use vertex colours only. Procedural meshes have no UVs.
+        geo.deleteAttribute('uv');
         geo.applyMatrix4(
           new THREE.Matrix4().multiplyMatrices(inverse, o.matrixWorld),
         );
@@ -1212,10 +1412,17 @@ export function createGame(
     for (const x of [-0.06, 0.06])
       ball(person, '#3b493f', [x, 0.72, 0.172], [0.017, 0.024, 0.013]);
     ball(person, '#d69b7c', [0, 0.656, 0.186], [0.022, 0.015, 0.008]);
-    stick(person, '#ed9b46', [0, 0.875, 0.005], [0.215, 0.085, 0.21]);
-    ball(person, '#eaa04c', [0, 0.925, -0.006], [0.166, 0.12, 0.163]);
-    box(person, '#d1873e', [0, 0.875, 0.17], [0.22, 0.035, 0.15]);
-    box(person, '#699b88', [0, 0.4, -0.18], [0.27, 0.3, 0.14]);
+    stick(person, spec.color, [0, 0.875, 0.005], [0.215, 0.085, 0.21]);
+    ball(person, spec.color, [0, 0.925, -0.006], [0.166, 0.12, 0.163]);
+    box(person, spec.color, [0, 0.875, 0.17], [0.22, 0.035, 0.15]);
+    box(person, '#51765c', [0, 0.4, -0.18], [0.27, 0.3, 0.14]);
+    for (const x of [-0.146, 0.146]) {
+      box(person, '#735237', [x, 0.43, 0.097], [0.04, 0.25, 0.036]).rotation.z =
+        -x * 0.55;
+      box(person, '#faefb4', [x, 0.385, 0.12], [0.042, 0.04, 0.015]);
+      ball(person, '#ed957c', [x * 0.63, 0.666, 0.158], [0.036, 0.016, 0.012]);
+    }
+    box(person, '#643f29', [0, 0.628, 0.17], [0.044, 0.008, 0.013]);
     box(person, '#94b59a', [0, 0.44, -0.26], [0.18, 0.13, 0.02]);
     const floatRing = new THREE.Mesh(
       new THREE.TorusGeometry(0.3, 0.075, 8, 28),
@@ -1441,6 +1648,80 @@ export function createGame(
       collectedAt: 0,
     });
   }
+  const saveKey = 'mini-world.shapes.v1';
+  // Clearing a collection while standing on a token shouldn't collect it again.
+  const waitingForStep = new Set<(typeof collectibles)[number]>();
+  function saveShapes() {
+    try {
+      localStorage.setItem(
+        saveKey,
+        JSON.stringify(collectibles.map((c) => c.found)),
+      );
+    } catch {
+      onMessage('This browser can only keep shapes until you close the game.');
+    }
+  }
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(saveKey) ?? 'null');
+    if (Array.isArray(saved) && saved.length === collectibles.length) {
+      collectibles.forEach((c, i) => {
+        c.found = saved[i] === true;
+        c.collectedAt = -1;
+      });
+    }
+  } catch {
+    /* Storage can be unavailable in private browsing. */
+  }
+  const destination = new THREE.Mesh(
+    new THREE.RingGeometry(0.145, 0.195, 36).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: '#fff8d1', side: THREE.DoubleSide }),
+  );
+  world.add(destination);
+  const wake = new THREE.Mesh(
+    new THREE.RingGeometry(0.42, 0.448, 48).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({
+      color: '#ecffff',
+      side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: false,
+    }),
+  );
+  world.add(wake);
+  world.traverse((o) => {
+    if (
+      o instanceof THREE.Mesh &&
+      o.material.isMeshStandardMaterial &&
+      o !== earth
+    ) {
+      o.receiveShadow = true;
+    }
+  });
+  // Use the main silhouettes for shadows, skipping small animated details.
+  for (const group of [
+    staticRoot,
+    ...houses.flatMap((h) => [h.walls, h.roof, h.door]),
+    ...animalHomes.map((h) => h.cover),
+    ...residents.map((a) => a.person),
+  ]) {
+    group.traverse((o) => {
+      if (o instanceof THREE.Mesh && o.material.vertexColors)
+        o.castShadow = true;
+    });
+  }
+  for (const a of animalGroups)
+    if (a.group.children[0]) a.group.children[0].castShadow = true;
+  const farSide = [
+    ...animalGroups,
+    ...animalHomes,
+    ...residents,
+    ...houses,
+    ...collectibles,
+  ];
+  const facing = new THREE.Vector3();
+  const sunlight = new THREE.Color(0xffedcd),
+    sunset = new THREE.Color(0xff9d65);
+  const daylight = new THREE.Color(0xe4f3ff),
+    moonlight = new THREE.Color(0x8494ff);
   let zoom = 35;
   const state: GameState = {
     selectedPerson: active.id,
@@ -1453,7 +1734,7 @@ export function createGame(
     insideHouse: null,
     region: 'forest',
     swimming: false,
-    stars: 0,
+    stars: collectibles.filter((c) => c.found).length,
     treasures: [],
     visited: ['forest'],
     moving: false,
@@ -1503,6 +1784,8 @@ export function createGame(
   resizeObserver.observe(host);
   resize();
   let currentDistance = fitDistance;
+  let outdoorZoom: number | null = null;
+  let floorLift = 0;
   function emit() {
     state.treasures = tokenTypes.map((type) => ({
       ...type,
@@ -1532,6 +1815,14 @@ export function createGame(
         ? active.houseId
         : null;
     if (activeAnimal) state.insideHouse = null;
+    if (state.insideHouse && outdoorZoom === null) {
+      outdoorZoom = zoom;
+      zoom = Math.max(zoom, viewport.width < 600 ? 93 : 96);
+    } else if (!state.insideHouse && outdoorZoom !== null) {
+      zoom = outdoorZoom;
+      outdoorZoom = null;
+    }
+    state.zoom = zoom;
     state.people = residents.map((a) => ({
       id: a.id,
       name: a.name,
@@ -1630,7 +1921,7 @@ export function createGame(
   function keydown(e: KeyboardEvent) {
     if (paused || e.ctrlKey || e.metaKey || e.altKey) return;
     const t = e.target as HTMLElement;
-    if (t.closest('input,textarea,[role="dialog"]')) return;
+    if (t.closest('input,textarea,dialog,[role="dialog"]')) return;
     const key = e.key.toLowerCase();
     if (moveKeys.includes(key)) {
       e.preventDefault();
@@ -1679,10 +1970,19 @@ export function createGame(
       const groundHit = raycaster.intersectObject(earth)[0];
       const hit = raycaster
         .intersectObjects(
-          [...residents.map((a) => a.root), ...animalGroups.map((a) => a.root)],
+          [
+            ...residents.map((a) => a.root),
+            ...animalGroups.map((a) => a.root),
+            ...houses.map((h) => h.root),
+            ...collectibles.filter((c) => !c.found).map((c) => c.star),
+          ],
           true,
         )
-        .find((h) => !groundHit || h.distance < groundHit.distance + 0.02);
+        .find(
+          (h) =>
+            (!groundHit || h.distance < groundHit.distance + 0.02) &&
+            h.object.visible,
+        );
       let object = hit?.object as THREE.Object3D | undefined;
       while (
         object &&
@@ -1693,11 +1993,20 @@ export function createGame(
       const friend =
         residents.find((a) => a.root === object) ??
         animalGroups.find((a) => a.root === object);
+      const shape = collectibles.find((c) => c.star === hit?.object);
+      let target: THREE.Object3D | null = hit?.object ?? null;
+      while (target && !houses.some((h) => h.root === target))
+        target = target.parent;
+      const home = houses.find((h) => h.root === target);
       hoveredRoot = friend?.root ?? null;
-      host.style.cursor = friend ? 'pointer' : 'grab';
+      host.style.cursor = friend || shape || home ? 'pointer' : 'grab';
       host.title = friend
-        ? `Click to choose ${friend.name}, then click where to go`
-        : '';
+        ? `Choose ${friend.name}`
+        : shape
+          ? `Collect the ${shape.kind}`
+          : home
+            ? `Visit ${home.name}`
+            : '';
     }
     if (!pointers.has(e.pointerId) || paused) return;
     const prev = pointers.get(e.pointerId)!;
@@ -1731,7 +2040,8 @@ export function createGame(
       raycaster.setFromCamera(mouse, camera);
       world.updateMatrixWorld(true);
       const groundHit = raycaster.intersectObject(earth)[0];
-      const clickable = [
+      const clickable: THREE.Object3D[] = [
+        ...collectibles.filter((c) => !c.found).map((c) => c.star),
         ...residents.map((a) => a.root),
         ...animalGroups.map((a) => a.root),
         ...animalHomes.map((h) => h.root),
@@ -1754,6 +2064,14 @@ export function createGame(
       });
       if (hit) {
         let object: THREE.Object3D | null = hit.object;
+        const shape = collectibles.find((c) => c.star === hit.object);
+        if (shape) {
+          if (activeAnimal) onMessage('Choose a person to collect shapes.');
+          else {
+            waitingForStep.delete(shape);
+            walkTo(shape.normal);
+          }
+        }
         while (object && !clickable.includes(object as THREE.Group))
           object = object.parent;
         const friend = residents.find((a) => a.root === object);
@@ -2169,6 +2487,61 @@ export function createGame(
     last = now;
     if (document.hidden || paused) return;
     frame++;
+    for (const token of waitingForStep) {
+      if (
+        residents.every(
+          (actor) => angularDistance(actor.normal, token.normal) >= 0.066,
+        )
+      )
+        waitingForStep.delete(token);
+    }
+    const goal = (activeAnimal ?? active).route.at(-1);
+    destination.visible = !!goal;
+    if (goal) {
+      destination.position
+        .copy(goal)
+        .multiplyScalar(terrain(goal).radius + 0.036);
+      destination.quaternion.setFromUnitVectors(
+        up,
+        new THREE.Vector3().copy(goal),
+      );
+      destination.scale.setScalar(
+        reducedMotion ? 1 : 1 + Math.sin(time * 5) * 0.15,
+      );
+    }
+    wake.visible = state.swimming;
+    if (state.swimming) {
+      const phase = reducedMotion
+        ? 0.3
+        : (time * (state.moving ? 1.5 : 0.7)) % 1;
+      wake.position.copy(playerNormal).multiplyScalar(6.012);
+      wake.quaternion.setFromUnitVectors(up, playerNormal);
+      wake.scale.setScalar(0.83 + phase * 0.84);
+      wake.material.opacity = (1 - phase) * 0.84;
+    }
+    if (!reducedMotion) {
+      landscape.clock.value = wind.value = time;
+      boat.rotation.z = Math.sin(time * 1.95) * 0.082;
+      boat.rotation.x = Math.cos(time * 1.6) * 0.064;
+      boat.position.y = Math.sin(time * 2.8) * 0.019;
+    }
+    twilight = THREE.MathUtils.lerp(
+      twilight,
+      dusk ? 1 : 0,
+      reducedMotion ? 1 : 1 - Math.exp(-dt * 4),
+    );
+    sun.color.lerpColors(sunlight, sunset, twilight);
+    sky.color.lerpColors(daylight, moonlight, twilight);
+    sky.intensity = 1.64 - twilight * 0.46;
+    sun.position.set(
+      -13 - twilight * 5,
+      14 - twilight * 10,
+      12 - twilight * 10,
+    );
+    sun.intensity = 3.65 - twilight * 1.48;
+    fill.intensity = 1.54 - twilight * 0.38;
+    glass.emissiveIntensity = 0.14 + twilight * 2.2;
+    for (const lamp of lamps) lamp.intensity = twilight * 1.35;
     if (!paused) time += dt;
     for (const actor of residents) {
       let moving = false;
@@ -2246,7 +2619,10 @@ export function createGame(
         displayedFloor(indoorHouse) === actor.floor;
       actor.person.scale.setScalar(1);
       actor.person.rotation.x = 0;
-      actor.person.rotation.z = 0;
+      actor.person.rotation.z =
+        reducedMotion || !moving
+          ? 0
+          : Math.sin(time * (swimming ? 7 : 12)) * (swimming ? 0.12 : 0.039);
       actor.person.position.set(0, 0, 0);
       actor.person.position.y =
         (actor.phase === 'inside' ? 0.1 : 0) +
@@ -2261,18 +2637,24 @@ export function createGame(
       const stride = moving ? Math.sin(time * (swimming ? 7 : 12)) * 0.48 : 0;
       actor.leftLeg.rotation.x = stride;
       actor.rightLeg.rotation.x = -stride;
-      actor.armL.rotation.x = -stride;
-      actor.armR.rotation.x = stride;
-      actor.armL.rotation.z = swimming ? -0.8 : 0;
-      actor.armR.rotation.z = swimming ? 0.8 : 0;
-      if (actor.phase === 'inside' && indoorHouse && actor.floor > 0)
+      const stroke = swimming && moving ? Math.cos(time * 7) * 0.46 : 0;
+      actor.armL.rotation.x = swimming ? -0.55 - stride : -stride;
+      actor.armR.rotation.x = swimming ? -0.55 + stride : stride;
+      actor.armL.rotation.z = swimming ? -1.16 - stroke : -hop * 2;
+      actor.armR.rotation.z = swimming ? 1.16 - stroke : hop * 2;
+      if (actor.phase === 'inside' && indoorHouse) {
+        actor.person.scale.setScalar(0.6 * indoorHouse.scale);
+        actor.person.rotation.y = 0;
+        actor.person.position.y = 0.105 * indoorHouse.scale + hop;
+        actor.marker.visible = false;
         actor.root.position.add(
           new THREE.Vector3(
             0,
             actor.floor * 0.92 * indoorHouse.scale,
-            0,
+            0.32 * indoorHouse.scale,
           ).applyQuaternion(indoorHouse.root.quaternion),
         );
+      }
       if (actor.phase === 'sleeping') {
         const house = houses.find((h) => h.id === actor.houseId)!;
         const rest = new THREE.Vector3(-0.22, 0.4 + actor.floor * 0.92, 0.32)
@@ -2359,13 +2741,18 @@ export function createGame(
       if (indoorHouse && (!actor.person.visible || actor.floor > 0))
         actor.marker.visible = false;
       for (const c of collectibles)
-        if (!c.found && angularDistance(actor.normal, c.normal) < 0.066) {
+        if (
+          !c.found &&
+          !waitingForStep.has(c) &&
+          angularDistance(actor.normal, c.normal) < 0.066
+        ) {
           c.found = true;
           c.collectedAt = time;
           state.stars++;
+          saveShapes();
           onMessage(
             state.stars === 12
-              ? 'You found every shape! What wonderful explorers.'
+              ? 'All 12 shapes found!'
               : `${actor.name} found a ${c.kind}! ${state.stars} of 12`,
           );
           chime();
@@ -2488,6 +2875,7 @@ export function createGame(
       animalMarkerRoot.quaternion.copy(activeAnimal.root.quaternion);
     }
     for (const h of houses) {
+      const occupied = residents.some((a) => a.houseId === h.id);
       for (const [floor, furniture] of h.floors.entries()) {
         const sitter = residents.find(
           (a) =>
@@ -2505,13 +2893,12 @@ export function createGame(
           0.12 - sip * 0.36,
         );
         furniture.bottle.rotation.z = -sip * 0.7;
-        furniture.room.visible =
-          !residents.some((a) => a.houseId === h.id) ||
-          floor === displayedFloor(h);
+        furniture.room.visible = occupied && floor === displayedFloor(h);
       }
-      const occupied = residents.some((a) => a.houseId === h.id);
       h.roof.visible = !occupied;
       h.walls.visible = !occupied;
+      h.panes.visible = !occupied;
+      h.door.visible = !occupied || displayedFloor(h) === 0;
       h.door.rotation.y = THREE.MathUtils.lerp(
         h.door.rotation.y,
         occupied ? -Math.PI * 0.6 : 0,
@@ -2525,6 +2912,13 @@ export function createGame(
       );
       world.quaternion.slerp(followQuat, 1 - Math.exp(-dt * 3.2));
     }
+    // Objects well behind the horizon are fully occluded by the solid planet.
+    for (const entry of farSide) {
+      const behind = facing
+        .copy(entry.root.position)
+        .applyQuaternion(world.quaternion).z;
+      entry.root.visible = behind > ('floors' in entry ? -5.2 : -2.8);
+    }
     const desiredDistance =
       zoom <= 35
         ? THREE.MathUtils.lerp(fitDistance * 1.25, fitDistance, zoom / 35)
@@ -2535,13 +2929,23 @@ export function createGame(
       1 - Math.exp(-dt * 6),
     );
     camera.position.set(0, 0, currentDistance);
-    const close = (zoom - 35) / 65;
-    camera.lookAt(0, Math.max(0, close) * 3, Math.max(0, close) * 5.8);
+    const close = THREE.MathUtils.clamp(
+      (fitDistance - currentDistance) / (fitDistance - 10.4),
+      0,
+      1,
+    );
+    floorLift = THREE.MathUtils.lerp(
+      floorLift,
+      state.insideHouse ? state.floor * 1.23 + 0.14 : 0,
+      1 - Math.exp(-dt * 6),
+    );
+    camera.lookAt(0, close * (3 + floorLift), close * 5.8);
     if (!reducedMotion) {
       clouds.position.y = Math.sin(time * 0.32) * 0.13;
       clouds.rotation.z = Math.sin(time * 0.08) * 0.018;
     }
     collectibles.forEach((c, i) => {
+      if (!c.root.visible) return;
       if (c.found) {
         const progress = Math.min(1, (time - c.collectedAt) / 0.55);
         c.root.visible = progress < 1 && !reducedMotion;
@@ -2567,7 +2971,9 @@ export function createGame(
         c.star.rotateZ(Math.sin(time * 1.1 + i) * 0.08);
       }
     });
-    const playerWorld = playerRoot.localToWorld(new THREE.Vector3(0, 1.2, 0));
+    const playerWorld = playerRoot.localToWorld(
+      new THREE.Vector3(0, state.insideHouse ? 0.92 : 1.2, 0),
+    );
     const screen = playerWorld.clone().project(camera);
     const visible =
       playerWorld.z > 1 &&
@@ -2614,6 +3020,55 @@ export function createGame(
     useTable: sitAtTable,
     standUp,
     drinkWater,
+    setDusk(enabled) {
+      dusk = enabled;
+    },
+    findShape() {
+      if (paused) return;
+      if (activeAnimal) {
+        onMessage('Choose a person to collect shapes.');
+        return;
+      }
+      const nearest = collectibles
+        .filter((c) => !c.found)
+        .sort(
+          (a, b) => b.normal.dot(playerNormal) - a.normal.dot(playerNormal),
+        )[0];
+      if (!nearest) return;
+      const region = terrain(nearest.normal).region;
+      if (
+        angularDistance(nearest.normal, playerNormal) > 0.85 &&
+        region !== state.region
+      ) {
+        onMessage(`Try ${REGIONS[region].name} for a ${nearest.kind}.`);
+        return;
+      }
+      onMessage(
+        `Heading for the ${nearest.kind}. Tap anywhere to change course.`,
+      );
+      waitingForStep.delete(nearest);
+      walkTo(nearest.normal);
+    },
+    resetShapes() {
+      for (const c of collectibles) {
+        if (
+          residents.some(
+            (actor) => angularDistance(actor.normal, c.normal) < 0.066,
+          )
+        )
+          waitingForStep.add(c);
+        c.found = false;
+        c.root.visible = true;
+        c.star.scale.setScalar(1);
+        c.star.position.y = 0.55;
+        c.halo.scale.setScalar(1);
+        c.halo.material.opacity = 0.38;
+      }
+      state.stars = 0;
+      saveShapes();
+      emit();
+      onMessage('The shapes are back!');
+    },
     goTo,
     zoomBy,
     jump,
@@ -2708,6 +3163,7 @@ export function createGame(
         })),
         collectibles: collectibles.map((c) => ({
           kind: c.kind,
+          screen: screenPoint(c.star, 0),
           position: { x: c.normal.x, y: c.normal.y, z: c.normal.z },
           found: c.found,
         })),
@@ -2762,9 +3218,17 @@ export function createGame(
           else materials.add(o.material);
         }
       });
-      [sphereGeo, coneGeo, cylinderGeo, boxGeo, ...tokenGeometries].forEach(
-        (g) => geometries.add(g),
-      );
+      [
+        pineGeo,
+        clumpGeo,
+        sphereGeo,
+        coneGeo,
+        cylinderGeo,
+        boxGeo,
+        ...tokenGeometries,
+      ].forEach((g) => geometries.add(g));
+      landscape.dispose();
+      sun.shadow.dispose();
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());
       mats.forEach((m) => m.dispose());
